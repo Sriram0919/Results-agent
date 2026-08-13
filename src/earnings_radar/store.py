@@ -330,3 +330,40 @@ class Store:
             item["payload"] = json.loads(item["payload"])
             result.append(item)
         return result
+
+    def validation_summary(self) -> dict:
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT a.id,a.symbol,a.expected_bias,a.confidence,a.created_at,
+                p.horizon,p.return_percent FROM analyses a
+                LEFT JOIN paper_outcomes p ON p.analysis_id=a.id
+                ORDER BY a.created_at DESC,p.recorded_at DESC"""
+            ).fetchall()
+        signals: dict[int, dict] = {}
+        for row in rows:
+            item = signals.setdefault(row["id"], {
+                "analysis_id": row["id"], "symbol": row["symbol"],
+                "bias": row["expected_bias"], "confidence": row["confidence"],
+                "created_at": row["created_at"], "outcomes": {},
+            })
+            if row["horizon"]:
+                item["outcomes"][row["horizon"]] = row["return_percent"]
+        completed = [item for item in signals.values() if item["outcomes"]]
+        correct = 0
+        for item in completed:
+            value = item["outcomes"].get("next_close", item["outcomes"].get("close"))
+            if value is not None:
+                bullish = "bull" in item["bias"].lower() or "positive" in item["bias"].lower()
+                bearish = "bear" in item["bias"].lower() or "negative" in item["bias"].lower()
+                item["direction_correct"] = (bullish and value > 0) or (bearish and value < 0)
+                correct += int(item["direction_correct"])
+            else:
+                item["direction_correct"] = None
+        measured = sum(item.get("direction_correct") is not None for item in completed)
+        return {
+            "signals_tracked": len(signals),
+            "signals_measured": measured,
+            "direction_correct_percent": round(correct * 100 / measured, 1) if measured else None,
+            "minimum_observations": 100,
+            "outcomes": list(signals.values()),
+        }

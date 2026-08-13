@@ -23,6 +23,10 @@ class IntegrationTest(unittest.TestCase):
             analysis_id = store.add_analysis(analysis, extraction_id)
             store.record_paper_outcome(analysis_id, "close", 2.4)
             self.assertEqual(len(store.list_analyses()), 1)
+            validation = store.validation_summary()
+            self.assertEqual(validation["signals_tracked"], 1)
+            self.assertEqual(validation["signals_measured"], 1)
+            self.assertEqual(validation["direction_correct_percent"], 100.0)
 
 
 if __name__ == "__main__":

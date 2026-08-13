@@ -27,6 +27,8 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
         "risks": [],
         "reason": "Financial extraction has not completed.",
         "benchmark": "No analyst consensus",
+        "source_url": next((item.get("url") for item in filing.get("attachments", []) if item.get("url")), ""),
+        "score": None,
     }
     if extraction is None:
         if filing["status"] == "manual_verification_required":
@@ -78,6 +80,7 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
     if base["confidence"] != "high" or pat is None:
         bias = "Unverified / mixed"
     base["quality_rating"] = f"{points}/100 — {rating}"
+    base["score"] = points
     base["expected_bias"] = bias
     base["reason"] = "Preliminary growth-quality assessment; analyst-estimate comparison is unavailable."
     base["actionable"] = base["confidence"] == "high" and revenue is not None and pat is not None and (points >= 70 or points <= 29)
