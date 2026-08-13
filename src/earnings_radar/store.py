@@ -93,6 +93,12 @@ CREATE TABLE IF NOT EXISTS processing_jobs (
   last_error TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS telegram_deliveries (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,
+  filing_id INTEGER REFERENCES filings(id) ON DELETE SET NULL,
+  sent_at TEXT NOT NULL
+);
 """
 
 
@@ -367,3 +373,10 @@ class Store:
             "minimum_observations": 100,
             "outcomes": list(signals.values()),
         }
+
+    def record_telegram_delivery(self, kind: str, filing_id: int | None = None) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO telegram_deliveries (kind,filing_id,sent_at) VALUES (?,?,?)",
+                (kind, filing_id, datetime.now(timezone.utc).isoformat()),
+            )

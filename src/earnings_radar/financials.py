@@ -163,7 +163,7 @@ PDF_PATTERNS = {
     "revenue": r"revenue\s+from\s+operations\s+([\d,().-]+)",
     "total_income": r"total\s+income\s+([\d,().-]+)",
     "pbt": r"profit\s+before\s+tax\s+([\d,().-]+)",
-    "pat": r"profit.*?(?:after\s+tax|for\s+the\s+period)\s+([\d,().-]+)",
+    "pat": r"(?:net\s+profit|profit.*?(?:after\s+tax|for\s+the\s+(?:period|year)))\s+([\d,().-]+)",
     "eps_basic": r"basic\s+(?:earnings.*?share|eps)\s+([\d,().-]+)",
     "exceptional_items": r"exceptional\s+items?\s+([\d,().-]+)",
 }
@@ -172,7 +172,12 @@ PDF_ROW_LABELS = {
     "revenue": ("revenue from operations",),
     "total_income": ("total income",),
     "pbt": ("loss before tax", "profit before tax"),
-    "pat": ("profit/(loss) for the period", "profit / (loss) for the period", "profit for the period", "loss for the period"),
+    "pat": (
+        "profit/(loss) for the period", "profit / (loss) for the period",
+        "profit/(loss) for the year", "profit / (loss) for the year",
+        "profit for the period", "loss for the period", "profit for the year",
+        "loss for the year", "profit after tax", "net profit", "net loss",
+    ),
     "eps_basic": ("basic (in", "basic earnings per share", "basic eps"),
     "exceptional_items": ("exceptional items",),
 }
@@ -184,10 +189,16 @@ def _row_numbers(line: str) -> list[Decimal]:
 
 
 def _table_values(text: str, labels: tuple[str, ...]) -> list[Decimal]:
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
         lower = " ".join(line.lower().split())
         if any(label in lower for label in labels):
             values = _row_numbers(line)
+            if not values:
+                for following in lines[index + 1:index + 3]:
+                    values = _row_numbers(following)
+                    if values:
+                        break
             if values:
                 return values[-5:]
     return []
@@ -229,6 +240,12 @@ def parse_pdf_text(text: str, source_type: str = "pdf_text") -> ExtractionResult
     if statement == "unknown":
         warnings.append("Could not establish consolidated versus standalone statement")
     confidence = "medium" if critical_present and statement != "unknown" else "low"
+    if next((m.current for m in metrics if m.name == "pat"), None) is None:
+        warnings.append("PAT row or current-period column could not be mapped reliably")
+    suspicious = [m.name for m in metrics if m.yoy_percent is not None and abs(m.yoy_percent) >= Decimal("99.5")]
+    if suspicious:
+        warnings.append("Extreme percentage change requires source-table verification: " + ", ".join(suspicious))
+        confidence = "low"
     return ExtractionResult(statement_type=statement, reporting_period="", source_type=source_type, metrics=tuple(metrics), exceptional_items=next((m.current for m in metrics if m.name == "exceptional_items"), None), overall_confidence=confidence, status="provisional" if confidence == "medium" else "manual_verification_required", warnings=tuple(warnings))
 
 

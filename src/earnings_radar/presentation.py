@@ -16,6 +16,7 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
         "symbol": filing["symbol"],
         "company_name": filing["company_name"],
         "exchange_timestamp": filing["exchange_timestamp"],
+        "reporting_period": filing.get("reporting_period", ""),
         "status": filing["status"],
         "statement_type": None,
         "confidence": None,
@@ -27,6 +28,7 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
         "risks": [],
         "reason": "Financial extraction has not completed.",
         "benchmark": "No analyst consensus",
+        "extraction_warnings": [],
         "source_url": next((item.get("url") for item in filing.get("attachments", []) if item.get("url")), ""),
         "score": None,
     }
@@ -38,6 +40,7 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
     base["statement_type"] = payload.get("statement_type")
     base["confidence"] = payload.get("overall_confidence")
     metrics = {item["name"]: item for item in payload.get("metrics", []) if item.get("current") is not None}
+    base["extraction_warnings"] = payload.get("warnings", [])
     visible_keys = ("revenue", "ebitda", "pbt", "pat", "eps_basic") if "revenue" in metrics else ("total_income", "ebitda", "pbt", "pat", "eps_basic")
     for key in visible_keys:
         if key in metrics:
@@ -86,6 +89,8 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
     base["actionable"] = base["confidence"] == "high" and revenue is not None and pat is not None and (points >= 70 or points <= 29)
     if not base["actionable"]:
         base["risks"].append("Not actionable until confidence and expectation checks pass")
+    if pat is None:
+        base["risks"].insert(0, "PAT row/current-period column was not extracted reliably")
     return base
 
 

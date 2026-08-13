@@ -45,6 +45,7 @@ class PermanentAgentTest(unittest.TestCase):
             with store.connect() as db:
                 names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertIn("processing_jobs", names)
+            self.assertIn("telegram_deliveries", names)
 
     def test_health_alert_is_sent_once_then_recovery(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {

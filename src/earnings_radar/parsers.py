@@ -22,7 +22,7 @@ def _first(row: dict[str, Any], *keys: str, default: Any = "") -> Any:
 def _timestamp(value: Any) -> datetime:
     text = str(value).strip()
     if not text:
-        return datetime.now().astimezone()
+        raise ValueError("Announcement timestamp is missing")
     text = text.replace("Z", "+00:00")
     for fmt in (
         None,
@@ -67,21 +67,24 @@ def parse_announcements_json(payload: str, exchange: str) -> list[Announcement]:
         rows = decoded
     output: list[Announcement] = []
     for row in rows:
-        output.append(
-            Announcement(
+        try:
+            timestamp = _timestamp(_first(
+                row, "broadcast_date", "timestamp", "news_dt", "an_dt",
+                "sort_date", "exchdisstime", "dissemination_date", "date",
+            ))
+        except ValueError:
+            continue
+        output.append(Announcement(
                 exchange=exchange.upper(),
                 symbol=str(_first(row, "symbol", "scrip_cd", "scripcode", "ticker")),
                 company_name=str(_first(row, "company_name", "company", "sm_name", "name")),
                 title=str(_first(row, "title", "subject", "desc", "headline")),
-                exchange_timestamp=_timestamp(
-                    _first(row, "broadcast_date", "timestamp", "news_dt", "date")
-                ),
+                exchange_timestamp=timestamp,
                 reporting_period=str(_first(row, "period_ended", "reporting_period", "period")),
                 announcement_id=str(_first(row, "announcement_id", "seq_id", "id", "newsid")),
                 attachments=_attachments(row),
                 raw_payload=json.dumps(row, ensure_ascii=False, sort_keys=True),
-            )
-        )
+            ))
     return output
 
 
@@ -135,4 +138,3 @@ def parse_watchlist_json(payload: str, exchange: str) -> list[WatchlistEvent]:
             )
         )
     return output
-

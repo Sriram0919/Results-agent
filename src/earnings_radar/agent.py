@@ -52,6 +52,12 @@ class EarningsAgent:
         payload, content_type = self.client.get(url)
         return self.store.add_announcements(self._parse_feed(payload, content_type, exchange))
 
+    def poll_exchange_range(self, exchange: str, url: str, start: date, end: date) -> tuple[int, int]:
+        payload, content_type = self.client.get(url)
+        items = self._parse_feed(payload, content_type, exchange)
+        items = [item for item in items if start <= item.exchange_timestamp.date() <= end]
+        return self.store.add_announcements(items)
+
     def _cached_verification(self, filing: dict) -> Verification:
         results = []
         for attachment in sorted(filing.get("attachments", []), key=lambda value: 0 if value.get("kind") == "xbrl" else 1):
@@ -137,7 +143,7 @@ class EarningsAgent:
         detected = duplicates = poll_failures = 0
         for exchange, url in feeds:
             try:
-                found, repeated = self.poll_exchange(exchange, self.dated_feed_url(url, start, end))
+                found, repeated = self.poll_exchange_range(exchange, self.dated_feed_url(url, start, end), start, end)
                 detected += found
                 duplicates += repeated
             except Exception:
@@ -213,7 +219,7 @@ class EarningsAgent:
         self.log.info("Agent started; database=%s", self.settings.database)
         self.dashboard_server = ThreadingHTTPServer(
             (self.settings.dashboard_host, self.settings.dashboard_port),
-            make_handler(self.store),
+            make_handler(self.store, self.settings),
         )
         dashboard_thread = threading.Thread(
             target=self.dashboard_server.serve_forever,

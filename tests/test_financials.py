@@ -43,6 +43,15 @@ class FinancialExtractionTest(unittest.TestCase):
         self.assertEqual((pat.current, pat.previous_quarter, pat.previous_year), (Decimal("-5.76"), Decimal("4.92"), Decimal("-6.88")))
         self.assertEqual(pat.yoy_percent, Decimal("16.28"))
 
+    def test_wrapped_pat_row_values(self):
+        result = parse_pdf_text("""Standalone financial results INR crore
+Revenue from operations 100 90 80
+Profit / (loss) for the period attributable to owners
+12 10 8
+""")
+        pat = next(metric for metric in result.metrics if metric.name == "pat")
+        self.assertEqual(pat.current, Decimal("12"))
+
 
 if __name__ == "__main__":
     unittest.main()

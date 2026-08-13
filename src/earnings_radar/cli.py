@@ -87,6 +87,9 @@ def main(argv: list[str] | None = None) -> int:
     backfill.add_argument("--to-date")
     backfill.add_argument("--source", choices=("nse", "bse", "both"), default="nse")
 
+    reprocess = commands.add_parser("reprocess", help="Retry stored filings with the current extractor")
+    reprocess.add_argument("--symbol", required=True)
+
     args = parser.parse_args(argv)
     if args.command == "doctor":
         settings = Settings.from_environment()
@@ -121,6 +124,16 @@ def main(argv: list[str] | None = None) -> int:
         result = EarningsAgent(settings).run_backfill(start, end, args.source)
         print(json.dumps({"from_date": start.isoformat(), "to_date": end.isoformat(), **result.__dict__}, indent=2))
         return 0 if result.poll_failures == 0 else 1
+    if args.command == "reprocess":
+        settings = Settings.from_environment()
+        configure_logging(settings)
+        agent = EarningsAgent(settings)
+        matches = [item for item in agent.store.list_filings() if item["symbol"].upper() == args.symbol.upper()]
+        if not matches:
+            parser.error(f"No stored filings found for {args.symbol.upper()}")
+        succeeded = sum(agent.process_filing(item["id"], notify_result=False) for item in matches)
+        print(json.dumps({"symbol": args.symbol.upper(), "matched": len(matches), "reprocessed": succeeded}, indent=2))
+        return 0 if succeeded == len(matches) else 1
     if args.command == "run":
         settings = Settings.from_environment()
         configure_logging(settings)

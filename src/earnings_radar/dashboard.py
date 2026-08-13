@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import time
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .store import Store
 from .presentation import build_result_view
+from .presentation import format_result_alert
+from .alerts import send_telegram
+from .config import Settings
 
 
 HTML = """<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>
@@ -18,14 +23,18 @@ HTML = """<!doctype html><html><head><meta charset='utf-8'><meta name='viewport'
 <script>
 let results=[],meta={},selected=null;const $=id=>document.getElementById(id);const esc=v=>String(v??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));const score=f=>f.score??0;const tone=f=>f.actionable?(f.expected_bias.toLowerCase().includes('bear')?'red':'green'):'amber';const metric=(f,name)=>(f.metrics.find(m=>m.name===name)||{});const pct=v=>v===null||v===undefined?'—':`${Number(v)>=0?'+':''}${v}%`;const time=v=>{try{return new Date(v).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}catch{return v}};
 function showView(name){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===name));document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===name));if(name==='validation')loadValidation()}document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>showView(b.dataset.view));
-function renderKpis(){let today=new Date().toISOString().slice(0,10),daily=results.filter(f=>f.exchange_timestamp.slice(0,10)===today);$('kpis').innerHTML=[['Results today',daily.length],['Verified',results.filter(f=>f.status==='result_confirmed').length],['Wait / Verify',results.filter(f=>!f.actionable).length],['Actionable watches',results.filter(f=>f.actionable).length]].map(([n,v])=>`<div class=kpi><span class=muted>${n}</span><b>${v}</b></div>`).join('')}
-function filtered(){let q=$('search').value.toLowerCase(),c=$('confidence').value,s=$('status').value;return results.filter(f=>(!q||(f.symbol+' '+f.company_name).toLowerCase().includes(q))&&(!c||(f.confidence||'pending')===c)&&(!s||f.status===s))}
+function displayResults(){let seen=new Set;return results.filter(f=>{let key=f.symbol+'|'+(f.reporting_period||f.exchange_timestamp.slice(0,10));if(seen.has(key))return false;seen.add(key);return true})}
+function renderKpis(){let clean=displayResults(),today=new Date().toISOString().slice(0,10),daily=clean.filter(f=>f.exchange_timestamp.slice(0,10)===today);$('kpis').innerHTML=[['Detected today',daily.length],['Financial results confirmed',clean.filter(f=>f.status==='result_confirmed').length],['Manual verification',clean.filter(f=>f.status==='manual_verification_required').length],['High-confidence signals',clean.filter(f=>f.confidence==='high').length]].map(([n,v])=>`<div class=kpi><span class=muted>${n}</span><b>${v}</b></div>`).join('')}
+function filtered(){let q=$('search').value.toLowerCase(),c=$('confidence').value,s=$('status').value;return displayResults().filter(f=>(!q||(f.symbol+' '+f.company_name).toLowerCase().includes(q))&&(!c||(f.confidence||'pending')===c)&&(!s||f.status===s))}
 function renderRows(){let data=filtered();$('rows').innerHTML=data.map(f=>{let rev=metric(f,'revenue').yoy_percent??metric(f,'total_income').yoy_percent;return `<tr class='result ${selected===f.id?'selected':''}' data-id=${f.id}><td><b>${esc(f.symbol)}</b><br><span class=muted>${esc(f.company_name).slice(0,28)}</span></td><td>${time(f.exchange_timestamp)}</td><td><span class='pill ${tone(f)}'>${esc(f.quality_rating)}</span></td><td><span class='pill ${f.confidence==='high'?'green':f.confidence==='low'?'red':'amber'}'>${esc(f.confidence||'pending')}</span></td><td>${esc(f.expected_bias)}</td><td>${pct(rev)}</td><td><span class='pill ${f.actionable?'green':'amber'}'>${f.actionable?'ACTIONABLE':'WAIT / VERIFY'}</span></td></tr>`}).join('')||`<tr><td colspan=7 class=empty>No matching results.</td></tr>`;document.querySelectorAll('tr.result').forEach(r=>r.onclick=()=>{selected=Number(r.dataset.id);renderRows();renderDetail()})}
 function renderDetail(){let f=results.find(x=>x.id===selected)||filtered()[0]||results[0];if(!f){$('detail').innerHTML='<div class=empty>No result selected.</div>';return}selected=f.id;let revenue=metric(f,'revenue').current?metric(f,'revenue'):metric(f,'total_income'),pat=metric(f,'pat'),pbt=metric(f,'pbt');$('detail').innerHTML=`<div class=detail><div class=detail-head><div><h2 style='margin:0'>${esc(f.symbol)}</h2><span class=muted>${esc(f.company_name)}</span></div><span class='pill ${tone(f)}'>${f.actionable?'ACTIONABLE':'WAIT / VERIFY'}</span></div><div class=scorebox><div class=gauge style='--score:${score(f)}'><strong>${score(f)}/100</strong></div><div><span class=muted>Confidence</span><h3>${esc((f.confidence||'pending').toUpperCase())}</h3><span class=muted>Model bias</span><h3>${esc(f.expected_bias)}</h3></div></div><div class=facts><div class=fact>Revenue YoY<b class=${Number(revenue.yoy_percent)>=0?'green':'red'}>${pct(revenue.yoy_percent)}</b></div><div class=fact>PBT QoQ<b class=${Number(pbt.qoq_percent)>=0?'green':'red'}>${pct(pbt.qoq_percent)}</b></div><div class=fact>PAT<b>${pat.current?esc(pat.current)+' '+esc(pat.unit):'Not extracted'}</b></div><div class=fact>Benchmark<b>${esc(f.benchmark)}</b></div></div><div class=lists><div><b class=green>Positives</b><ul>${f.positives.map(x=>`<li>${esc(x)}</li>`).join('')||'<li>None confirmed</li>'}</ul></div><div><b class=red>Risks</b><ul>${f.risks.map(x=>`<li>${esc(x)}</li>`).join('')||'<li>None recorded</li>'}</ul></div></div>${f.source_url?`<a class=source href='${esc(f.source_url)}' target=_blank rel=noopener>Open exchange filing ↗</a>`:''}</div>`;renderWhy(f)}
-function renderWhy(f){let hasPat=!!metric(f,'pat').current,hasRevenue=!!(metric(f,'revenue').current||metric(f,'total_income').current);$('why').innerHTML=`<h3 style='margin-top:0'>Why this rating?</h3><p class=muted>Transparent factors from the filing. The score is not a price prediction.</p><div class=why><div class=factor>Extraction confidence<b class=${f.confidence==='high'?'green':'amber'}>${esc(f.confidence||'pending')}</b></div><div class=factor>Revenue evidence<b class=${hasRevenue?'green':'red'}>${hasRevenue?'Available':'Missing'}</b></div><div class=factor>PAT evidence<b class=${hasPat?'green':'red'}>${hasPat?'Available':'Missing'}</b></div></div><div class=warning>${esc(f.reason)}</div>`}
+function renderWhy(f){let hasPat=!!metric(f,'pat').current,hasRevenue=!!(metric(f,'revenue').current||metric(f,'total_income').current),patReason=hasPat?'Mapped from the current-period result column':'Row label or current-period column could not be mapped safely';$('why').innerHTML=`<h3 style='margin-top:0'>Why this rating?</h3><p class=muted>Transparent factors from the filing. The score is not a price prediction.</p><div class=why><div class=factor>Extraction confidence<b class=${f.confidence==='high'?'green':'amber'}>${esc(f.confidence||'pending')}</b></div><div class=factor>Revenue evidence<b class=${hasRevenue?'green':'red'}>${hasRevenue?'Available':'Missing'}</b></div><div class=factor>PAT evidence<b class=${hasPat?'green':'red'}>${hasPat?'Available':'Not verified'}</b><small class=muted>${patReason}</small></div></div><div class=warning>${esc(f.reason)}</div>`}
 async function load(){try{let [a,b]=await Promise.all([fetch('/api/results',{cache:'no-store'}),fetch('/api/meta',{cache:'no-store'})]);results=await a.json();meta=await b.json();$('updated').textContent='Last updated: '+new Date().toLocaleTimeString('en-IN')+' IST';$('diagnostic').textContent='Auto-refresh 30s · Database: '+meta.database;$('settingsMeta').textContent=`Database: ${meta.database} · ${meta.filings} stored filings`;renderKpis();renderRows();renderDetail()}catch(e){$('rows').innerHTML=`<tr><td colspan=7 class=empty>Dashboard could not read results: ${esc(e.message)}</td></tr>`}}
 async function loadValidation(){try{let v=await fetch('/api/validation',{cache:'no-store'}).then(r=>r.json());let accuracy=v.direction_correct_percent===null?'Not enough data':v.direction_correct_percent+'%';$('validationContent').innerHTML=`<div class=kpis><div class=kpi><span class=muted>Signals tracked</span><b>${v.signals_tracked}</b></div><div class=kpi><span class=muted>Measured outcomes</span><b>${v.signals_measured}</b></div><div class=kpi><span class=muted>Direction correct</span><b>${accuracy}</b></div><div class=kpi><span class=muted>Minimum sample</span><b>${v.minimum_observations}</b></div></div><div class=panel><div class=panel-title><b>Recent validation outcomes</b></div>${v.outcomes.length?`<div class=table-wrap><table><thead><tr><th>Symbol</th><th>Bias</th><th>Confidence</th><th>Outcomes</th><th>Direction</th></tr></thead><tbody>${v.outcomes.map(o=>`<tr><td><b>${esc(o.symbol)}</b></td><td>${esc(o.bias)}</td><td>${esc(o.confidence)}</td><td>${esc(Object.entries(o.outcomes).map(([k,x])=>k+': '+x+'%').join(' · ')||'Pending')}</td><td>${o.direction_correct===true?'✓ Correct':o.direction_correct===false?'✕ Incorrect':'Pending'}</td></tr>`).join('')}</tbody></table></div>`:'<div class=empty>No paper outcomes recorded yet.</div>'}</div><div class=warning>Experimental signals need at least ${v.minimum_observations} measured observations before product-level conclusions.</div>`}catch(e){$('validationContent').innerHTML='<div class=empty>Validation data unavailable.</div>'}}
-$('search').oninput=()=>{renderRows();renderDetail()};$('confidence').onchange=()=>{renderRows();renderDetail()};$('status').onchange=()=>{renderRows();renderDetail()};$('refreshValidation').onclick=loadValidation;load();setInterval(load,30000);
+function flash(message,ok=true){let old=document.getElementById('telegram-toast');if(old)old.remove();let box=document.createElement('div');box.id='telegram-toast';box.textContent=message;box.style.cssText=`position:fixed;right:22px;bottom:22px;z-index:99;padding:13px 17px;border-radius:9px;color:white;background:${ok?'#176642':'#7b2626'};box-shadow:0 8px 30px #0008`;document.body.appendChild(box);setTimeout(()=>box.remove(),4500)}
+async function postTelegram(path,payload,button){button.disabled=true;let original=button.textContent;button.textContent='Sending…';try{let response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}),data=await response.json();if(!response.ok)throw Error(data.error||'Send failed');button.textContent='✓ Sent';flash(data.message||'Telegram update sent');setTimeout(()=>button.textContent=original,3000)}catch(e){button.textContent=original;flash(e.message,false)}finally{button.disabled=false}}
+function ensureTelegramControls(){let top=document.querySelector('#live .top');if(top&&!document.getElementById('send-summary')){let b=document.createElement('button');b.id='send-summary';b.textContent='Send daily summary';b.style.cssText='padding:10px 14px;border:1px solid #3d9cff;background:#1675c8;color:white;border-radius:8px;cursor:pointer';b.onclick=()=>{if(confirm('Send today’s compact earnings summary to Telegram?'))postTelegram('/api/telegram/summary',{},b)};top.appendChild(b)}let detail=document.querySelector('#detail .detail');if(detail&&!document.getElementById('send-result')){let b=document.createElement('button');b.id='send-result';b.textContent='Send selected result to Telegram';b.style.cssText='width:100%;margin-top:8px;padding:10px;border:1px solid #3d9cff;background:#1675c8;color:white;border-radius:8px;cursor:pointer';b.onclick=()=>{let f=results.find(x=>x.id===selected);if(f&&confirm(`Send ${f.symbol} earnings update to Telegram?\n\nConfidence: ${f.confidence||'pending'}\nStatus: ${f.actionable?'Actionable watch':'Wait / Verify'}`))postTelegram('/api/telegram/result',{filing_id:f.id},b)};detail.appendChild(b)}}
+$('search').oninput=()=>{renderRows();renderDetail()};$('confidence').onchange=()=>{renderRows();renderDetail()};$('status').onchange=()=>{renderRows();renderDetail()};$('refreshValidation').onclick=loadValidation;load();setInterval(load,30000);setInterval(ensureTelegramControls,500);
 </script></body></html>"""
 
 
@@ -46,7 +55,16 @@ def answer_question(store: Store, question: str) -> str:
     return f"I have {len(filings)} stored result filing(s). Ask for the latest filing, a symbol, or verification status."
 
 
-def make_handler(store: Store):
+def make_handler(store: Store, settings: Settings | None = None):
+    sent_at: dict[str, float] = {}
+
+    def telegram_ready() -> bool:
+        return bool(settings and settings.telegram_token and settings.telegram_chat_id)
+
+    def result_view(filing_id: int):
+        filing = store.get_filing(filing_id)
+        return build_result_view(filing, store.latest_extraction_for_filing(filing_id)) if filing else None
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, payload: bytes, content_type: str, status: int = 200):
             self.send_response(status)
@@ -85,12 +103,63 @@ def make_handler(store: Store):
             else:
                 self._send(b'{"error":"not found"}', "application/json", 404)
 
+        def do_POST(self):
+            if self.client_address[0] not in {"127.0.0.1", "::1"}:
+                self._send(b'{"error":"local requests only"}', "application/json", 403)
+                return
+            if not telegram_ready():
+                self._send(b'{"error":"Telegram credentials are not configured"}', "application/json", 503)
+                return
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length < 2 or length > 4096:
+                self._send(b'{"error":"invalid request"}', "application/json", 400)
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                now = time.monotonic()
+                if self.path == "/api/telegram/result":
+                    filing_id = int(body.get("filing_id"))
+                    key = f"result:{filing_id}"
+                    if now - sent_at.get(key, 0) < 60:
+                        raise RuntimeError("This result was sent less than 60 seconds ago")
+                    view = result_view(filing_id)
+                    if view is None:
+                        self._send(b'{"error":"filing not found"}', "application/json", 404)
+                        return
+                    message = "MANUALLY SENT FROM DASHBOARD\n" + format_result_alert(view)
+                elif self.path == "/api/telegram/summary":
+                    key = f"summary:{date.today().isoformat()}"
+                    if now - sent_at.get(key, 0) < 60:
+                        raise RuntimeError("The summary was sent less than 60 seconds ago")
+                    filings = store.list_filings(date.today())
+                    views = [build_result_view(item, store.latest_extraction_for_filing(item["id"])) for item in filings]
+                    top = sorted(views, key=lambda item: item.get("score") or 0, reverse=True)[:5]
+                    message = "\n".join([
+                        "MANUALLY SENT FROM DASHBOARD",
+                        f"📊 DAILY EARNINGS SUMMARY — {date.today().isoformat()}",
+                        f"Detected {len(views)} · Confirmed {sum(v['status'] == 'result_confirmed' for v in views)}",
+                        f"High confidence {sum(v['confidence'] == 'high' for v in views)} · Manual verification {sum(v['status'] == 'manual_verification_required' for v in views)}",
+                        *(f"{'🟢' if v['actionable'] else '🟡'} {v['symbol']}: {v['quality_rating']} · {v['expected_bias']}" for v in top),
+                        "Dashboard: http://127.0.0.1:8000",
+                    ])
+                else:
+                    self._send(b'{"error":"not found"}', "application/json", 404)
+                    return
+                send_telegram(settings.telegram_token, settings.telegram_chat_id, message)
+                store.record_telegram_delivery("selected_result" if self.path.endswith("result") else "daily_summary", filing_id if self.path.endswith("result") else None)
+                sent_at[key] = now
+                self._send(json.dumps({"ok": True, "message": "Telegram update sent"}).encode(), "application/json")
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                self._send(json.dumps({"error": str(exc)}).encode(), "application/json", 400)
+            except Exception as exc:
+                self._send(json.dumps({"error": str(exc)}).encode(), "application/json", 429 if "60 seconds" in str(exc) else 502)
+
         def log_message(self, format, *args):
             return
     return Handler
 
 
-def serve(store: Store, host: str = "127.0.0.1", port: int = 8000):
-    server = ThreadingHTTPServer((host, port), make_handler(store))
+def serve(store: Store, host: str = "127.0.0.1", port: int = 8000, settings: Settings | None = None):
+    server = ThreadingHTTPServer((host, port), make_handler(store, settings or Settings.from_environment()))
     print(f"Dashboard: http://{host}:{port}")
     server.serve_forever()
