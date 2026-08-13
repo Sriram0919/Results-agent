@@ -13,7 +13,9 @@ class PresentationTest(unittest.TestCase):
         view = build_result_view(filing, extraction)
         self.assertIn("Strong", view["quality_rating"])
         self.assertFalse(view["actionable"])
+        self.assertEqual(view["expected_bias"], "Unverified / mixed")
         self.assertIn("REVENUE", format_result_alert(view))
+        self.assertNotIn("TOTAL_INCOME", format_result_alert(view))
 
 
 if __name__ == "__main__":

@@ -36,7 +36,8 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
     base["statement_type"] = payload.get("statement_type")
     base["confidence"] = payload.get("overall_confidence")
     metrics = {item["name"]: item for item in payload.get("metrics", []) if item.get("current") is not None}
-    for key in ("revenue", "total_income", "ebitda", "pbt", "pat", "eps_basic"):
+    visible_keys = ("revenue", "ebitda", "pbt", "pat", "eps_basic") if "revenue" in metrics else ("total_income", "ebitda", "pbt", "pat", "eps_basic")
+    for key in visible_keys:
         if key in metrics:
             base["metrics"].append(metrics[key])
     revenue = metrics.get("revenue") or metrics.get("total_income")
@@ -74,6 +75,8 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
     points = max(0, min(100, points))
     rating = "Strong" if points >= 70 else "Positive" if points >= 55 else "Mixed" if points >= 45 else "Weak" if points >= 30 else "Very weak"
     bias = "Bullish watch" if points >= 65 else "Mildly bullish watch" if points >= 55 else "Neutral/mixed" if points >= 45 else "Mildly bearish watch" if points >= 30 else "Bearish watch"
+    if base["confidence"] != "high" or pat is None:
+        bias = "Unverified / mixed"
     base["quality_rating"] = f"{points}/100 — {rating}"
     base["expected_bias"] = bias
     base["reason"] = "Preliminary growth-quality assessment; analyst-estimate comparison is unavailable."
@@ -91,8 +94,9 @@ def format_result_alert(view: dict) -> str:
         qoq = metric.get("qoq_percent")
         change = ", ".join(value for value in (f"YoY {yoy}%" if yoy is not None else "", f"QoQ {qoq}%" if qoq is not None else "") if value)
         metrics.append(f"{metric['name'].upper()}: {current} {metric['unit']}" + (f" ({change})" if change else ""))
+    colour = "🟢" if view["actionable"] and "bullish" in view["expected_bias"].lower() else "🔴" if view["actionable"] else "🟡"
     return "\n".join([
-        f"{view['symbol']} — Earnings analysis",
+        f"{colour} {view['symbol']} — Earnings analysis",
         f"Quality: {view['quality_rating']}",
         f"Bias: {view['expected_bias']}",
         f"Confidence: {(view['confidence'] or 'unknown').upper()}",

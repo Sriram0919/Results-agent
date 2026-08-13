@@ -69,7 +69,7 @@ class EarningsAgent:
             return Verification("not_financial_results", None, results[0].source_url, "No attachment contains financial-result evidence")
         return next((value for value in results if value.status == "manual_verification_required"), results[0])
 
-    def process_filing(self, filing_id: int, alert_label: str = "") -> bool:
+    def process_filing(self, filing_id: int, alert_label: str = "", notify_result: bool = True) -> bool:
         filing = self.store.get_filing(filing_id)
         if filing is None:
             return False
@@ -80,7 +80,7 @@ class EarningsAgent:
             if verification.result is not None:
                 self.store.add_extraction(verification.result, verification.source_url, filing_id)
             self.store.complete_job(filing_id, verification.status, verification.reason)
-            if verification.status == "result_confirmed" and self.settings.telegram_token and self.settings.telegram_chat_id:
+            if notify_result and verification.status == "result_confirmed" and self.settings.telegram_token and self.settings.telegram_chat_id:
                 extraction = self.store.latest_extraction_for_filing(filing_id)
                 view = build_result_view({**filing, "status": verification.status}, extraction)
                 message = format_result_alert(view)
@@ -148,9 +148,31 @@ class EarningsAgent:
         processed = failed = 0
         label = f"BACKFILL {start.isoformat()} to {end.isoformat()}"
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="backfill") as executor:
-            for succeeded in executor.map(lambda job: self.process_filing(job["filing_id"], label), jobs):
+            for succeeded in executor.map(lambda job: self.process_filing(job["filing_id"], label, False), jobs):
                 processed += int(succeeded)
                 failed += int(not succeeded)
+        if self.telegram_enabled:
+            views = []
+            for job in jobs:
+                filing = self.store.get_filing(job["filing_id"])
+                if filing and filing["status"] == "result_confirmed":
+                    views.append(build_result_view(filing, self.store.latest_extraction_for_filing(filing["id"])))
+            def score(view):
+                try:
+                    return int(view["quality_rating"].split("/", 1)[0])
+                except (ValueError, AttributeError):
+                    return 0
+            top = sorted(views, key=score, reverse=True)[:5]
+            lines = [
+                f"📚 BACKFILL COMPLETE — {start.isoformat()} to {end.isoformat()}",
+                f"Detected {detected} · Processed {processed} · Failed {failed}",
+                f"Confirmed results: {len(views)}",
+            ]
+            lines.extend(f"{'🟢' if view['actionable'] else '🟡'} {view['symbol']}: {view['quality_rating']} · {view['expected_bias']}" for view in top)
+            if len(views) > len(top):
+                lines.append(f"+ {len(views) - len(top)} more on the dashboard")
+            lines.append("Dashboard: http://127.0.0.1:8000")
+            self._notify("\n".join(lines))
         return CycleResult(detected, duplicates, processed, failed, poll_failures)
 
     @property
