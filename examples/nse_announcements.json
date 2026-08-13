@@ -1,0 +1,22 @@
+[
+  {
+    "symbol": "EXAMPLE",
+    "company_name": "Example Industries Limited",
+    "subject": "Financial Results for quarter ended 30-Jun-2026",
+    "broadcast_date": "2026-08-13T16:17:05+05:30",
+    "period_ended": "2026-06-30",
+    "seq_id": "NSE-10001",
+    "attachments": [
+      {"name": "Consolidated Results.pdf", "url": "https://example.invalid/results.pdf"},
+      {"name": "Results XBRL", "url": "https://example.invalid/results.xml"}
+    ]
+  },
+  {
+    "symbol": "EXAMPLE",
+    "company_name": "Example Industries Limited",
+    "subject": "Newspaper Publication",
+    "broadcast_date": "2026-08-13T16:18:00+05:30",
+    "seq_id": "NSE-10002"
+  }
+]
+

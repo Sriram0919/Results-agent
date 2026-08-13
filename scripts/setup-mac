@@ -1,0 +1,40 @@
+#!/bin/zsh
+set -eu
+
+project_dir="${0:A:h:h}"
+data_dir="${EARNINGS_RADAR_HOME:-$HOME/.earnings-radar}"
+
+if [[ -x /opt/homebrew/bin/brew ]]; then
+  eval "$(/opt/homebrew/bin/brew shellenv)"
+fi
+
+python_bin=""
+for candidate in python3.12 /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 /opt/homebrew/bin/python3.12; do
+  if command -v "$candidate" >/dev/null 2>&1; then
+    python_bin="$(command -v "$candidate")"
+    break
+  fi
+done
+if [[ -z "$python_bin" ]]; then
+  echo "Python 3.12 is required. Install it from https://www.python.org/downloads/macos/"
+  exit 1
+fi
+
+for tool in pdftotext ocrmypdf; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "Missing $tool. Install with: brew install poppler ocrmypdf"
+    exit 1
+  fi
+done
+
+mkdir -p "$data_dir/documents" "$data_dir/extracted-text" "$data_dir/logs"
+if [[ ! -f "$data_dir/config.env" ]]; then
+  cp "$project_dir/config.env.example" "$data_dir/config.env"
+  chmod 600 "$data_dir/config.env"
+fi
+if [[ ! -x "$project_dir/.venv/bin/python3" ]]; then
+  "$python_bin" -m venv "$project_dir/.venv"
+fi
+"$project_dir/.venv/bin/python3" -m pip install -e "$project_dir"
+"$project_dir/.venv/bin/python3" -m earnings_radar init-db
+echo "Setup complete. Edit $data_dir/config.env, then run: $project_dir/scripts/start"

@@ -1,0 +1,149 @@
+# Earnings Radar India
+
+Milestones 1 and 2A of a free-first NSE/BSE earnings analysis agent. It:
+
+- builds a daily results watchlist from board-meeting events;
+- polls configurable NSE/BSE-compatible JSON or RSS feeds;
+- recognises financial-result announcements;
+- deduplicates the same filing across exchanges;
+- stores exchange timestamps and attachment URLs in SQLite;
+- exposes a CLI suitable for cron/Task Scheduler.
+- extracts ordinary-company metrics from XBRL with PDF-text fallback;
+- normalises INR, lakh, crore, million and billion units to ₹ crore;
+- classifies consolidated/standalone statements and blocks low-confidence output.
+- extracts bank/NBFC KPIs from result text;
+- automatically invokes `ocrmypdf` when embedded PDF text is corrupted;
+- maps five-column result tables into current, sequential and prior-year values;
+- creates free model-estimate ranges and calculates earnings surprises;
+- generates separate earnings-quality and expected-reaction scores;
+- sends Telegram messages and serves a local dashboard/chat interface.
+
+It does **not** place trades. The current milestone detects and records filings;
+financial extraction, estimates, scoring, Telegram and dashboard layers follow.
+
+## Permanent macOS installation
+
+Keep one source folder, for example `~/Earnings-Radar-India`. Persistent data is
+stored separately under `~/.earnings-radar`, so code updates never replace the
+database, cached filings, OCR output, logs or secrets.
+
+```bash
+chmod +x scripts/*
+./scripts/setup-mac
+```
+
+Edit `~/.earnings-radar/config.env`, add the Telegram token/chat ID, then:
+
+```bash
+./scripts/start
+./scripts/stop
+```
+
+`scripts/start` launches monitoring, cached document processing, OCR workers,
+Telegram delivery and the dashboard at `http://127.0.0.1:8000`.
+
+Foreground mode for diagnostics:
+
+```bash
+./.venv/bin/python3 -m earnings_radar run
+```
+
+One-cycle smoke test:
+
+```bash
+./.venv/bin/python3 -m earnings_radar run --once
+```
+
+To preserve the prototype database:
+
+```bash
+./scripts/import-database "/absolute/path/to/old/data/earnings.db"
+```
+
+## Quick start
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .
+earnings-radar init-db
+earnings-radar ingest --source nse --file examples/nse_announcements.json
+earnings-radar filings --date 2026-08-13
+earnings-radar extract --file examples/results.xbrl
+earnings-radar serve --port 8000
+earnings-radar analyse --symbol EXAMPLE --file examples/results.xbrl --history examples/history.json
+earnings-radar verify-filing --id 1
+```
+
+Run tests without installing anything:
+
+```bash
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+## Live configuration
+
+Public exchange interfaces occasionally change and may throttle automated
+clients. Endpoints are therefore configuration, not hard-coded assumptions.
+
+```bash
+export EARNINGS_DB=data/earnings.db
+export NSE_ANNOUNCEMENTS_URL='https://www.nseindia.com/api/corporate-announcements?index=equities'
+export BSE_ANNOUNCEMENTS_URL='https://...official-json-or-rss-feed...'
+earnings-radar poll --source nse
+```
+
+Use only official/public interfaces in accordance with their terms. The poller
+uses a normal browser user-agent, conservative intervals, timeouts and retry
+backoff; it does not bypass access controls.
+
+## Data model
+
+- `watchlist_events`: companies expected to report and the meeting date.
+- `filings`: canonical earnings events with first-seen and exchange timestamps.
+- `filing_sources`: exchange-specific copies of an event.
+- `attachments`: result PDFs, XBRL or investor-presentation links.
+
+The canonical deduplication key combines symbol, reporting period and title.
+The raw payload is retained for auditability.
+
+## Extraction safety
+
+XBRL can produce a verified extraction when critical fields and statement type
+are present. PDF parsing is always provisional until cross-checked. Low-confidence
+extractions are saved with `manual_verification_required`, not converted into a
+directional signal.
+
+Generic board-meeting outcomes are stored as candidates. `verify-filing`
+downloads their captured attachments and requires actual financial evidence
+before changing the status to `result_confirmed`.
+
+## Telegram
+
+Create a bot through Telegram's BotFather, then set locally:
+
+```bash
+export TELEGRAM_BOT_TOKEN='...'
+export TELEGRAM_CHAT_ID='...'
+earnings-radar telegram --message 'Earnings Radar test alert'
+```
+
+Credentials are never stored in the project. Telegram delivery cannot be tested
+without the user's bot token and chat id.
+
+## Paper validation
+
+After observing a signal, record the actual reaction rather than relying on
+memory:
+
+```bash
+earnings-radar paper-outcome --analysis-id 1 --horizon close --return-percent 2.4
+```
+
+Supported horizons are five minutes, same-day close and next-day close. Real
+capital should not be used until score buckets have enough recorded outcomes.
+
+## Next milestone
+
+Expand Indian taxonomy aliases using real filings, add banks/NBFC templates, and
+build the expectation/surprise layer.

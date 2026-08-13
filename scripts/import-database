@@ -1,0 +1,21 @@
+#!/bin/zsh
+set -eu
+if [[ $# -ne 1 ]]; then
+  echo "Usage: scripts/import-database /absolute/path/to/old/earnings.db"
+  exit 1
+fi
+source_db="$1"
+target_dir="${EARNINGS_RADAR_HOME:-$HOME/.earnings-radar}"
+target_db="$target_dir/earnings.db"
+mkdir -p "$target_dir"
+if [[ ! -f "$source_db" ]]; then
+  echo "Source database not found: $source_db"
+  exit 1
+fi
+if [[ -f "$target_db" ]]; then
+  backup="$target_dir/earnings.db.backup.$(date +%Y%m%d%H%M%S)"
+  cp "$target_db" "$backup"
+  echo "Existing target backed up to $backup"
+fi
+cp "$source_db" "$target_db"
+echo "Imported database to $target_db"

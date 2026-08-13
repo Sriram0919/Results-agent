@@ -1,0 +1,10 @@
+Unaudited Standalone Financial Results for the Quarter Ended 30th June, 2026 (INR Cr)
+Revenue from operations                              162.09     65.31       -      103.15       -
+Total Income                                         162.65     69.27       -      108.26       0.02
+Total Expenses                                       167.20     71.75      6.88    129.66      22.31
+Profit/Loss Before Exceptional Item and Tax           (4.55)    (2.48)    (6.88)   (21.40)    (22.29)
+Exceptional Items                                          -         -         -          -           -
+Loss Before Tax                                       (4.55)    (2.48)    (6.88)   (21.40)    (22.29)
+Profit/(Loss) for the period                           (5.76)     4.92     (6.88)   (14.00)    (22.29)
+Earnings Per Share (Not Annualised)
+Basic (In Rs)                                          (0.34)     0.29     (0.41)    (0.82)     (1.31)

@@ -1,0 +1,11 @@
+#!/bin/zsh
+set -eu
+data_dir="${EARNINGS_RADAR_HOME:-$HOME/.earnings-radar}"
+if [[ ! -f "$data_dir/agent.pid" ]]; then
+  echo "Earnings Radar is not running"
+  exit 0
+fi
+pid="$(cat "$data_dir/agent.pid")"
+kill "$pid" 2>/dev/null || true
+rm -f "$data_dir/agent.pid"
+echo "Earnings Radar stopped"

@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import json
+import logging
+import signal
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+from .alerts import send_telegram
+from .cache import DocumentCache
+from .config import Settings
+from .dashboard import make_handler
+from http.server import ThreadingHTTPServer
+from .financials import extract_pdf, parse_xbrl
+from .http import PublicFeedClient
+from .parsers import parse_announcements_json, parse_announcements_rss
+from .store import Store
+from .verifier import Verification, verify_document
+from .presentation import build_result_view, format_result_alert
+
+
+@dataclass(frozen=True)
+class CycleResult:
+    detected: int
+    duplicates: int
+    processed: int
+    failed: int
+
+
+class EarningsAgent:
+    def __init__(self, settings: Settings, store: Store | None = None):
+        self.settings = settings
+        self.store = store or Store(settings.database)
+        self.store.initialise()
+        self.client = PublicFeedClient()
+        self.cache = DocumentCache(settings.documents, self.client)
+        self.stop_event = threading.Event()
+        self.dashboard_server: ThreadingHTTPServer | None = None
+        self.log = logging.getLogger("earnings_radar.agent")
+
+    def _parse_feed(self, payload: str, content_type: str, exchange: str):
+        return parse_announcements_rss(payload, exchange) if "xml" in content_type or payload.lstrip().startswith("<") else parse_announcements_json(payload, exchange)
+
+    def poll_exchange(self, exchange: str, url: str) -> tuple[int, int]:
+        payload, content_type = self.client.get(url)
+        return self.store.add_announcements(self._parse_feed(payload, content_type, exchange))
+
+    def _cached_verification(self, filing: dict) -> Verification:
+        results = []
+        for attachment in sorted(filing.get("attachments", []), key=lambda value: 0 if value.get("kind") == "xbrl" else 1):
+            try:
+                cached = self.cache.fetch(attachment["url"])
+                verification = verify_document(cached.path.read_bytes(), cached.content_type, str(cached.path))
+            except Exception as exc:
+                verification = Verification("manual_verification_required", None, attachment["url"], f"Processing failed: {exc}")
+            results.append(verification)
+            if verification.status == "result_confirmed":
+                return verification
+        if not results:
+            return Verification("manual_verification_required", None, "", "No attachments captured")
+        if all(value.status == "not_financial_results" for value in results):
+            return Verification("not_financial_results", None, results[0].source_url, "No attachment contains financial-result evidence")
+        return next((value for value in results if value.status == "manual_verification_required"), results[0])
+
+    def process_filing(self, filing_id: int) -> bool:
+        filing = self.store.get_filing(filing_id)
+        if filing is None:
+            return False
+        self.store.update_filing_status(filing_id, "processing")
+        try:
+            verification = self._cached_verification(filing)
+            self.store.update_filing_status(filing_id, verification.status)
+            if verification.result is not None:
+                self.store.add_extraction(verification.result, verification.source_url, filing_id)
+            self.store.complete_job(filing_id, verification.status, verification.reason)
+            if verification.status == "result_confirmed" and self.settings.telegram_token and self.settings.telegram_chat_id:
+                extraction = self.store.latest_extraction_for_filing(filing_id)
+                view = build_result_view({**filing, "status": verification.status}, extraction)
+                send_telegram(self.settings.telegram_token, self.settings.telegram_chat_id, format_result_alert(view))
+            return True
+        except Exception as exc:
+            self.store.update_filing_status(filing_id, "retry_scheduled")
+            self.store.fail_job(filing_id, str(exc))
+            self.log.exception("Filing %s failed", filing_id)
+            return False
+
+    def run_cycle(self) -> CycleResult:
+        detected = duplicates = 0
+        feeds = [("nse", self.settings.nse_url)]
+        if self.settings.bse_url:
+            feeds.append(("bse", self.settings.bse_url))
+        for exchange, url in feeds:
+            try:
+                found, repeated = self.poll_exchange(exchange, url)
+                detected += found
+                duplicates += repeated
+            except Exception:
+                self.log.exception("%s poll failed", exchange.upper())
+        self.store.enqueue_detected_filings()
+        jobs = self.store.claim_jobs(limit=4)
+        processed = failed = 0
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="filing") as executor:
+            for succeeded in executor.map(lambda job: self.process_filing(job["filing_id"]), jobs):
+                processed += int(succeeded)
+                failed += int(not succeeded)
+        return CycleResult(detected, duplicates, processed, failed)
+
+    def run_forever(self) -> None:
+        self.log.info("Agent started; database=%s", self.settings.database)
+        self.dashboard_server = ThreadingHTTPServer(
+            (self.settings.dashboard_host, self.settings.dashboard_port),
+            make_handler(self.store),
+        )
+        dashboard_thread = threading.Thread(
+            target=self.dashboard_server.serve_forever,
+            name="dashboard",
+            daemon=True,
+        )
+        dashboard_thread.start()
+        self.log.info(
+            "Dashboard started at http://%s:%s",
+            self.settings.dashboard_host,
+            self.settings.dashboard_port,
+        )
+        while not self.stop_event.is_set():
+            result = self.run_cycle()
+            self.log.info("Cycle detected=%s duplicates=%s processed=%s failed=%s", result.detected, result.duplicates, result.processed, result.failed)
+            self.stop_event.wait(self.settings.poll_interval)
+
+    def stop(self, *_):
+        self.stop_event.set()
+        if self.dashboard_server is not None:
+            self.dashboard_server.shutdown()
+
+
+def configure_logging(settings: Settings) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[logging.FileHandler(settings.logs / "agent.log"), logging.StreamHandler()])
