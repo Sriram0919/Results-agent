@@ -64,6 +64,22 @@ One-cycle smoke test:
 ./.venv/bin/python3 -m earnings_radar run --once
 ```
 
+Historical NSE backfill (today plus the preceding calendar day):
+
+```bash
+./.venv/bin/python3 -m earnings_radar backfill --days 2
+```
+
+Or use an explicit range:
+
+```bash
+./.venv/bin/python3 -m earnings_radar backfill --from-date 2026-08-12 --to-date 2026-08-13
+```
+
+Backfill Telegram messages are labelled `BACKFILL` and use the same confidence
+gate as live alerts. Date-filter support depends on the configured exchange
+interface; NSE is enabled by default, while BSE requires a configured URL.
+
 To preserve the prototype database:
 
 ```bash

@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 from decimal import Decimal
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from .http import PublicFeedClient
@@ -81,6 +81,12 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--once", action="store_true", help="Poll and process one cycle, then exit")
     commands.add_parser("doctor", help="Check configuration and required local tools")
 
+    backfill = commands.add_parser("backfill", help="Fetch and process historical announcements")
+    backfill.add_argument("--days", type=int, help="Inclusive number of calendar days ending today")
+    backfill.add_argument("--from-date")
+    backfill.add_argument("--to-date")
+    backfill.add_argument("--source", choices=("nse", "bse", "both"), default="nse")
+
     args = parser.parse_args(argv)
     if args.command == "doctor":
         settings = Settings.from_environment()
@@ -98,6 +104,23 @@ def main(argv: list[str] | None = None) -> int:
         if not checks["Telegram credentials"]:
             print("WARNING Telegram alerts are disabled until TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set")
         return 0 if required else 1
+    if args.command == "backfill":
+        if args.days is not None and (args.from_date or args.to_date):
+            parser.error("Use either --days or --from-date/--to-date")
+        if args.days is not None:
+            if args.days < 1 or args.days > 30:
+                parser.error("--days must be between 1 and 30")
+            end = date.today()
+            start = end - timedelta(days=args.days - 1)
+        elif args.from_date and args.to_date:
+            start, end = date.fromisoformat(args.from_date), date.fromisoformat(args.to_date)
+        else:
+            parser.error("Set --days or both --from-date and --to-date")
+        settings = Settings.from_environment()
+        configure_logging(settings)
+        result = EarningsAgent(settings).run_backfill(start, end, args.source)
+        print(json.dumps({"from_date": start.isoformat(), "to_date": end.isoformat(), **result.__dict__}, indent=2))
+        return 0 if result.poll_failures == 0 else 1
     if args.command == "run":
         settings = Settings.from_environment()
         configure_logging(settings)

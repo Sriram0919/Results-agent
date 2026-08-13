@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -63,6 +64,15 @@ class PermanentAgentTest(unittest.TestCase):
                 agent.report_cycle_health(CycleResult(0, 0, 1, 0, 0))
                 self.assertEqual(notify.call_count, 2)
                 self.assertIn("recovered", notify.call_args.args[0])
+
+    def test_backfill_url_preserves_feed_parameters(self):
+        url = EarningsAgent.dated_feed_url(
+            "https://www.nseindia.com/api/corporate-announcements?index=equities",
+            date(2026, 8, 12), date(2026, 8, 13),
+        )
+        self.assertIn("index=equities", url)
+        self.assertIn("from_date=12-08-2026", url)
+        self.assertIn("to_date=13-08-2026", url)
 
 
 if __name__ == "__main__":

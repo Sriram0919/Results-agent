@@ -5,6 +5,7 @@ import logging
 import signal
 import threading
 import time
+from datetime import date
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -19,6 +20,7 @@ from .parsers import parse_announcements_json, parse_announcements_rss
 from .store import Store
 from .verifier import Verification, verify_document
 from .presentation import build_result_view, format_result_alert
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 @dataclass(frozen=True)
@@ -67,7 +69,7 @@ class EarningsAgent:
             return Verification("not_financial_results", None, results[0].source_url, "No attachment contains financial-result evidence")
         return next((value for value in results if value.status == "manual_verification_required"), results[0])
 
-    def process_filing(self, filing_id: int) -> bool:
+    def process_filing(self, filing_id: int, alert_label: str = "") -> bool:
         filing = self.store.get_filing(filing_id)
         if filing is None:
             return False
@@ -81,7 +83,10 @@ class EarningsAgent:
             if verification.status == "result_confirmed" and self.settings.telegram_token and self.settings.telegram_chat_id:
                 extraction = self.store.latest_extraction_for_filing(filing_id)
                 view = build_result_view({**filing, "status": verification.status}, extraction)
-                send_telegram(self.settings.telegram_token, self.settings.telegram_chat_id, format_result_alert(view))
+                message = format_result_alert(view)
+                if alert_label:
+                    message = f"{alert_label}\n{message}"
+                send_telegram(self.settings.telegram_token, self.settings.telegram_chat_id, message)
             return True
         except Exception as exc:
             self.store.update_filing_status(filing_id, "retry_scheduled")
@@ -107,6 +112,43 @@ class EarningsAgent:
         processed = failed = 0
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="filing") as executor:
             for succeeded in executor.map(lambda job: self.process_filing(job["filing_id"]), jobs):
+                processed += int(succeeded)
+                failed += int(not succeeded)
+        return CycleResult(detected, duplicates, processed, failed, poll_failures)
+
+    @staticmethod
+    def dated_feed_url(url: str, start: date, end: date) -> str:
+        """Add NSE-compatible date filters without discarding configured query values."""
+        parts = urlsplit(url)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query.update({"from_date": start.strftime("%d-%m-%Y"), "to_date": end.strftime("%d-%m-%Y")})
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+    def run_backfill(self, start: date, end: date, source: str = "nse") -> CycleResult:
+        if end < start:
+            raise ValueError("Backfill end date must not precede start date")
+        feeds = []
+        if source in {"nse", "both"}:
+            feeds.append(("nse", self.settings.nse_url))
+        if source in {"bse", "both"}:
+            if not self.settings.bse_url:
+                raise ValueError("BSE_ANNOUNCEMENTS_URL is not configured")
+            feeds.append(("bse", self.settings.bse_url))
+        detected = duplicates = poll_failures = 0
+        for exchange, url in feeds:
+            try:
+                found, repeated = self.poll_exchange(exchange, self.dated_feed_url(url, start, end))
+                detected += found
+                duplicates += repeated
+            except Exception:
+                poll_failures += 1
+                self.log.exception("%s historical poll failed", exchange.upper())
+        self.store.enqueue_detected_filings()
+        jobs = self.store.claim_jobs(limit=200)
+        processed = failed = 0
+        label = f"BACKFILL {start.isoformat()} to {end.isoformat()}"
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="backfill") as executor:
+            for succeeded in executor.map(lambda job: self.process_filing(job["filing_id"], label), jobs):
                 processed += int(succeeded)
                 failed += int(not succeeded)
         return CycleResult(detected, duplicates, processed, failed, poll_failures)
