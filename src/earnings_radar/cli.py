@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 from decimal import Decimal
 from datetime import date
 from pathlib import Path
@@ -78,8 +79,25 @@ def main(argv: list[str] | None = None) -> int:
 
     run = commands.add_parser("run")
     run.add_argument("--once", action="store_true", help="Poll and process one cycle, then exit")
+    commands.add_parser("doctor", help="Check configuration and required local tools")
 
     args = parser.parse_args(argv)
+    if args.command == "doctor":
+        settings = Settings.from_environment()
+        checks = {
+            "Python environment": True,
+            "pdftotext": bool(shutil.which("pdftotext")),
+            "ocrmypdf": bool(shutil.which("ocrmypdf")),
+            "Telegram credentials": bool(settings.telegram_token and settings.telegram_chat_id),
+            "NSE feed URL": bool(settings.nse_url),
+            "Writable data directory": os.access(settings.home, os.W_OK),
+        }
+        for name, passed in checks.items():
+            print(f"{'OK' if passed else 'MISSING'}  {name}")
+        required = all(checks[name] for name in ("Python environment", "pdftotext", "ocrmypdf", "NSE feed URL", "Writable data directory"))
+        if not checks["Telegram credentials"]:
+            print("WARNING Telegram alerts are disabled until TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set")
+        return 0 if required else 1
     if args.command == "run":
         settings = Settings.from_environment()
         configure_logging(settings)

@@ -18,8 +18,8 @@ Milestones 1 and 2A of a free-first NSE/BSE earnings analysis agent. It:
 - generates separate earnings-quality and expected-reaction scores;
 - sends Telegram messages and serves a local dashboard/chat interface.
 
-It does **not** place trades. The current milestone detects and records filings;
-financial extraction, estimates, scoring, Telegram and dashboard layers follow.
+It does **not** place trades. Ratings are evidence-based watch signals, not a
+guarantee of the next market move or a recommendation to trade.
 
 ## Permanent macOS installation
 
@@ -41,6 +41,16 @@ Edit `~/.earnings-radar/config.env`, add the Telegram token/chat ID, then:
 
 `scripts/start` launches monitoring, cached document processing, OCR workers,
 Telegram delivery and the dashboard at `http://127.0.0.1:8000`.
+It runs a preflight check first and will not report success when required OCR
+tools or the data directory are unavailable. After repeated polling/processing
+failures, Telegram receives one health alert and one recovery alert rather than
+being spammed every cycle.
+
+Check the installation at any time:
+
+```bash
+./.venv/bin/python3 -m earnings_radar doctor
+```
 
 Foreground mode for diagnostics:
 

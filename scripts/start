@@ -7,6 +7,10 @@ if [[ -f "$data_dir/agent.pid" ]] && kill -0 "$(cat "$data_dir/agent.pid")" 2>/d
   echo "Earnings Radar is already running"
   exit 0
 fi
+if ! "$project_dir/.venv/bin/python3" -m earnings_radar doctor; then
+  echo "Preflight failed; Earnings Radar was not started"
+  exit 1
+fi
 nohup "$project_dir/.venv/bin/python3" -m earnings_radar run >>"$data_dir/logs/console.log" 2>&1 &
 echo $! > "$data_dir/agent.pid"
 echo "Earnings Radar started (PID $(cat "$data_dir/agent.pid"))"

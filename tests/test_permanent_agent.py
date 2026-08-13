@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from earnings_radar.cache import DocumentCache
 from earnings_radar.config import Settings
+from earnings_radar.agent import CycleResult, EarningsAgent
 from earnings_radar.store import Store
 
 
@@ -43,6 +44,25 @@ class PermanentAgentTest(unittest.TestCase):
             with store.connect() as db:
                 names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertIn("processing_jobs", names)
+
+    def test_health_alert_is_sent_once_then_recovery(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "EARNINGS_RADAR_HOME": folder,
+            "TELEGRAM_BOT_TOKEN": "test-token",
+            "TELEGRAM_CHAT_ID": "123",
+            "HEALTH_ALERT_AFTER_FAILURES": "2",
+        }, clear=False):
+            agent = EarningsAgent(Settings.from_environment())
+            with patch.object(agent, "_notify", return_value=True) as notify:
+                agent.report_cycle_health(CycleResult(0, 0, 0, 0, 1))
+                self.assertEqual(notify.call_count, 0)
+                agent.report_cycle_health(CycleResult(0, 0, 0, 0, 1))
+                agent.report_cycle_health(CycleResult(0, 0, 0, 0, 1))
+                self.assertEqual(notify.call_count, 1)
+                self.assertIn("attention required", notify.call_args.args[0])
+                agent.report_cycle_health(CycleResult(0, 0, 1, 0, 0))
+                self.assertEqual(notify.call_count, 2)
+                self.assertIn("recovered", notify.call_args.args[0])
 
 
 if __name__ == "__main__":

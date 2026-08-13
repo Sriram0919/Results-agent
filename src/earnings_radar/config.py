@@ -35,6 +35,8 @@ class Settings:
     dashboard_port: int
     telegram_token: str
     telegram_chat_id: str
+    health_alert_after_failures: int
+    startup_alert: bool
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -53,6 +55,8 @@ class Settings:
             dashboard_port=int(os.getenv("DASHBOARD_PORT", "8000")),
             telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", ""),
+            health_alert_after_failures=max(1, int(os.getenv("HEALTH_ALERT_AFTER_FAILURES", "3"))),
+            startup_alert=os.getenv("STARTUP_ALERT", "true").strip().lower() in {"1", "true", "yes", "on"},
         )
         for directory in (settings.home, settings.documents, settings.extracted_text, settings.logs):
             directory.mkdir(parents=True, exist_ok=True)

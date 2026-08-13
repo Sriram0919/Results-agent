@@ -27,6 +27,7 @@ class CycleResult:
     duplicates: int
     processed: int
     failed: int
+    poll_failures: int = 0
 
 
 class EarningsAgent:
@@ -39,6 +40,8 @@ class EarningsAgent:
         self.stop_event = threading.Event()
         self.dashboard_server: ThreadingHTTPServer | None = None
         self.log = logging.getLogger("earnings_radar.agent")
+        self.consecutive_unhealthy_cycles = 0
+        self.health_alert_active = False
 
     def _parse_feed(self, payload: str, content_type: str, exchange: str):
         return parse_announcements_rss(payload, exchange) if "xml" in content_type or payload.lstrip().startswith("<") else parse_announcements_json(payload, exchange)
@@ -87,7 +90,7 @@ class EarningsAgent:
             return False
 
     def run_cycle(self) -> CycleResult:
-        detected = duplicates = 0
+        detected = duplicates = poll_failures = 0
         feeds = [("nse", self.settings.nse_url)]
         if self.settings.bse_url:
             feeds.append(("bse", self.settings.bse_url))
@@ -97,6 +100,7 @@ class EarningsAgent:
                 detected += found
                 duplicates += repeated
             except Exception:
+                poll_failures += 1
                 self.log.exception("%s poll failed", exchange.upper())
         self.store.enqueue_detected_filings()
         jobs = self.store.claim_jobs(limit=4)
@@ -105,7 +109,41 @@ class EarningsAgent:
             for succeeded in executor.map(lambda job: self.process_filing(job["filing_id"]), jobs):
                 processed += int(succeeded)
                 failed += int(not succeeded)
-        return CycleResult(detected, duplicates, processed, failed)
+        return CycleResult(detected, duplicates, processed, failed, poll_failures)
+
+    @property
+    def telegram_enabled(self) -> bool:
+        return bool(self.settings.telegram_token and self.settings.telegram_chat_id)
+
+    def _notify(self, message: str) -> bool:
+        if not self.telegram_enabled:
+            return False
+        try:
+            send_telegram(self.settings.telegram_token, self.settings.telegram_chat_id, message)
+            return True
+        except Exception:
+            self.log.exception("Telegram health notification failed")
+            return False
+
+    def report_cycle_health(self, result: CycleResult) -> None:
+        unhealthy = result.poll_failures > 0 or result.failed > 0
+        if unhealthy:
+            self.consecutive_unhealthy_cycles += 1
+            threshold = self.settings.health_alert_after_failures
+            if self.consecutive_unhealthy_cycles >= threshold and not self.health_alert_active:
+                sent = self._notify("\n".join([
+                    "Earnings Radar — attention required",
+                    f"Unhealthy cycles: {self.consecutive_unhealthy_cycles}",
+                    f"Exchange polling failures: {result.poll_failures}",
+                    f"Filing processing failures: {result.failed}",
+                    "Automatic retries remain active. Check ~/.earnings-radar/logs/agent.log if this continues.",
+                ]))
+                self.health_alert_active = sent
+            return
+        if self.health_alert_active:
+            self._notify("Earnings Radar recovered — exchange polling and filing processing are healthy again.")
+        self.consecutive_unhealthy_cycles = 0
+        self.health_alert_active = False
 
     def run_forever(self) -> None:
         self.log.info("Agent started; database=%s", self.settings.database)
@@ -124,9 +162,12 @@ class EarningsAgent:
             self.settings.dashboard_host,
             self.settings.dashboard_port,
         )
+        if self.settings.startup_alert:
+            self._notify("Earnings Radar started — NSE/BSE monitoring, document processing and dashboard are active.")
         while not self.stop_event.is_set():
             result = self.run_cycle()
-            self.log.info("Cycle detected=%s duplicates=%s processed=%s failed=%s", result.detected, result.duplicates, result.processed, result.failed)
+            self.log.info("Cycle detected=%s duplicates=%s processed=%s failed=%s poll_failures=%s", result.detected, result.duplicates, result.processed, result.failed, result.poll_failures)
+            self.report_cycle_health(result)
             self.stop_event.wait(self.settings.poll_interval)
 
     def stop(self, *_):
