@@ -43,6 +43,10 @@ class FinancialMetric:
     previous_year: Decimal | None = None
     unit: str = "INR crore"
     confidence: str = "low"
+    source_label: str = ""
+    source_line: str = ""
+    column_basis: str = "positional"
+    validation: str = "not_checked"
 
     @staticmethod
     def growth(current: Decimal | None, prior: Decimal | None) -> Decimal | None:

@@ -261,6 +261,10 @@ class Store:
                 "yoy_percent": str(metric.yoy_percent) if metric.yoy_percent is not None else None,
                 "unit": metric.unit,
                 "confidence": metric.confidence,
+                "source_label": metric.source_label,
+                "source_line": metric.source_line,
+                "column_basis": metric.column_basis,
+                "validation": metric.validation,
             } for metric in result.metrics],
         }
         with self.connect() as db:

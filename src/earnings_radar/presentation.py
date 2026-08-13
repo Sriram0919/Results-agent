@@ -47,6 +47,7 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
             base["metrics"].append(metrics[key])
     revenue = metrics.get("revenue") or metrics.get("total_income")
     pat = metrics.get("pat")
+    pat_validation = pat.get("validation", "not_checked") if pat else "missing"
     if revenue is None and pat is None:
         base["reason"] = "The result was confirmed, but decision-critical metrics were not extracted."
         return base
@@ -86,11 +87,13 @@ def build_result_view(filing: dict, extraction: dict | None) -> dict:
     base["score"] = points
     base["expected_bias"] = bias
     base["reason"] = "Preliminary growth-quality assessment; analyst-estimate comparison is unavailable."
-    base["actionable"] = base["confidence"] == "high" and revenue is not None and pat is not None and (points >= 70 or points <= 29)
+    base["actionable"] = base["confidence"] == "high" and revenue is not None and pat is not None and pat_validation != "accounting_check_failed" and (points >= 70 or points <= 29)
     if not base["actionable"]:
         base["risks"].append("Not actionable until confidence and expectation checks pass")
     if pat is None:
         base["risks"].insert(0, "PAT row/current-period column was not extracted reliably")
+    elif pat_validation == "accounting_check_failed":
+        base["risks"].insert(0, "PAT failed the PBT-minus-tax accounting cross-check")
     return base
 
 
@@ -103,11 +106,14 @@ def format_result_alert(view: dict) -> str:
         change = ", ".join(value for value in (f"YoY {yoy}%" if yoy is not None else "", f"QoQ {qoq}%" if qoq is not None else "") if value)
         metrics.append(f"{metric['name'].upper()}: {current} {metric['unit']}" + (f" ({change})" if change else ""))
     colour = "🟢" if view["actionable"] and "bullish" in view["expected_bias"].lower() else "🔴" if view["actionable"] else "🟡"
+    pat = next((metric for metric in view["metrics"] if metric.get("name") == "pat"), None)
+    evidence = pat.get("validation", "missing") if pat else "missing"
     return "\n".join([
         f"{colour} {view['symbol']} — Earnings analysis",
         f"Quality: {view['quality_rating']}",
         f"Bias: {view['expected_bias']}",
         f"Confidence: {(view['confidence'] or 'unknown').upper()}",
+        f"PAT evidence: {evidence.replace('_', ' ')}",
         *metrics,
         *(f"+ {item}" for item in view["positives"][:2]),
         *(f"⚠ {item}" for item in view["risks"][:3]),

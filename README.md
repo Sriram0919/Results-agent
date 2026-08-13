@@ -135,14 +135,41 @@ The raw payload is retained for auditability.
 
 ## Extraction safety
 
+The extractor prefers consolidated results when both statement types exist and
+preserves blank/dash cells so later quarter values cannot silently shift left.
+It records the matched source row and column basis for revenue, total income,
+EBITDA, expenses, depreciation, PBT, tax, PAT, exceptional items and EPS.
+
 XBRL can produce a verified extraction when critical fields and statement type
-are present. PDF parsing is always provisional until cross-checked. Low-confidence
-extractions are saved with `manual_verification_required`, not converted into a
-directional signal.
+are present. A PDF can reach high confidence only when its quarter-column header
+is established and its PAT passes the accounting cross-check `PBT - tax = PAT`
+within tolerance. Ambiguous, incomplete, extreme or inconsistent output is saved
+with `manual_verification_required`, not converted into a directional signal.
 
 Generic board-meeting outcomes are stored as candidates. `verify-filing`
 downloads their captured attachments and requires actual financial evidence
 before changing the status to `result_confirmed`.
+
+Re-run a stored company through the latest extractor with:
+
+```bash
+./.venv/bin/python3 -m earnings_radar reprocess --symbol IRCTC
+```
+
+Reprocess a controlled batch without Telegram notifications:
+
+```bash
+# Preview the selection first
+./.venv/bin/python3 -m earnings_radar reprocess --all --days 2 --status manual_verification_required --limit 100 --dry-run
+
+# Process it with two workers
+./.venv/bin/python3 -m earnings_radar reprocess --all --days 2 --status manual_verification_required --limit 100 --workers 2
+```
+
+Use `TELEGRAM_ENABLED=false` in `~/.earnings-radar/config.env` as the master
+Telegram kill switch. It overrides credentials that may still exist in the
+shell and disables automatic alerts, health/startup messages and dashboard send
+buttons after restart.
 
 ## Telegram
 

@@ -27,6 +27,16 @@ class PermanentAgentTest(unittest.TestCase):
             self.assertEqual(settings.database, Path(folder) / "earnings.db")
             self.assertTrue(settings.documents.exists())
 
+    def test_telegram_master_switch_disables_credentials(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "EARNINGS_RADAR_HOME": folder,
+            "TELEGRAM_BOT_TOKEN": "still-present",
+            "TELEGRAM_CHAT_ID": "123",
+            "TELEGRAM_ENABLED": "false",
+        }, clear=False):
+            agent = EarningsAgent(Settings.from_environment())
+            self.assertFalse(agent.telegram_enabled)
+
     def test_document_cache_downloads_once(self):
         with tempfile.TemporaryDirectory() as folder:
             client = FakeClient()

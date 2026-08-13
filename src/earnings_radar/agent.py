@@ -86,7 +86,7 @@ class EarningsAgent:
             if verification.result is not None:
                 self.store.add_extraction(verification.result, verification.source_url, filing_id)
             self.store.complete_job(filing_id, verification.status, verification.reason)
-            if notify_result and verification.status == "result_confirmed" and self.settings.telegram_token and self.settings.telegram_chat_id:
+            if notify_result and verification.status == "result_confirmed" and self.telegram_enabled:
                 extraction = self.store.latest_extraction_for_filing(filing_id)
                 view = build_result_view({**filing, "status": verification.status}, extraction)
                 message = format_result_alert(view)
@@ -183,7 +183,7 @@ class EarningsAgent:
 
     @property
     def telegram_enabled(self) -> bool:
-        return bool(self.settings.telegram_token and self.settings.telegram_chat_id)
+        return bool(self.settings.telegram_enabled and self.settings.telegram_token and self.settings.telegram_chat_id)
 
     def _notify(self, message: str) -> bool:
         if not self.telegram_enabled:

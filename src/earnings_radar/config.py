@@ -35,6 +35,7 @@ class Settings:
     dashboard_port: int
     telegram_token: str
     telegram_chat_id: str
+    telegram_enabled: bool
     health_alert_after_failures: int
     startup_alert: bool
 
@@ -55,6 +56,7 @@ class Settings:
             dashboard_port=int(os.getenv("DASHBOARD_PORT", "8000")),
             telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", ""),
+            telegram_enabled=os.getenv("TELEGRAM_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"},
             health_alert_after_failures=max(1, int(os.getenv("HEALTH_ALERT_AFTER_FAILURES", "3"))),
             startup_alert=os.getenv("STARTUP_ALERT", "true").strip().lower() in {"1", "true", "yes", "on"},
         )

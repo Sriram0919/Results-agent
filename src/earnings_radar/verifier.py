@@ -49,7 +49,8 @@ def verify_document(body: bytes, content_type: str, url: str) -> Verification:
                 return Verification("manual_verification_required", None, url, f"PDF extraction failed: {exc}")
         text = " ".join(metric.name for metric in result.metrics if metric.current is not None)
         evidence_count = sum(metric.current is not None for metric in result.metrics)
-        if evidence_count >= 2 and any(name in text for name in ("revenue", "pat", "pbt", "total_income")):
+        critical = {metric.name for metric in result.metrics if metric.current is not None}
+        if evidence_count >= 2 and critical.intersection({"revenue", "pat", "pbt", "total_income"}):
             return Verification("result_confirmed", result, url, f"PDF contains {evidence_count} recognised financial metrics")
         return Verification("manual_verification_required", result, url, "PDF did not provide enough machine-readable financial evidence")
     text = body.decode("utf-8", errors="replace").lower()

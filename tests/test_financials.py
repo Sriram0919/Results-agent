@@ -40,6 +40,7 @@ class FinancialExtractionTest(unittest.TestCase):
         revenue = next(metric for metric in result.metrics if metric.name == "revenue")
         pat = next(metric for metric in result.metrics if metric.name == "pat")
         self.assertEqual((revenue.current, revenue.previous_quarter), (Decimal("162.09"), Decimal("65.31")))
+        self.assertIsNone(revenue.previous_year)
         self.assertEqual((pat.current, pat.previous_quarter, pat.previous_year), (Decimal("-5.76"), Decimal("4.92"), Decimal("-6.88")))
         self.assertEqual(pat.yoy_percent, Decimal("16.28"))
 
@@ -51,6 +52,45 @@ Profit / (loss) for the period attributable to owners
 """)
         pat = next(metric for metric in result.metrics if metric.name == "pat")
         self.assertEqual(pat.current, Decimal("12"))
+
+    def test_consolidated_section_is_selected(self):
+        result = parse_pdf_text("""Standalone Financial Results
+Revenue from operations 100 90 80
+Profit after tax 10 9 8
+Consolidated Financial Results
+Revenue from operations 200 180 160
+Profit after tax 20 18 16
+""")
+        revenue = next(metric for metric in result.metrics if metric.name == "revenue")
+        self.assertEqual(result.statement_type, "consolidated")
+        self.assertEqual(revenue.current, Decimal("200"))
+
+    def test_pdf_can_be_verified_only_with_headers_and_accounting_check(self):
+        result = parse_pdf_text("""Consolidated Financial Results (INR crore)
+Quarter ended | Preceding 3 months ended | Corresponding 3 months ended in previous year
+Revenue from operations 200 180 160
+Profit before tax 30 25 20
+Tax expense 8 6 5
+Profit after tax 22 19 15
+Basic EPS 2.20 1.90 1.50
+""")
+        pat = next(metric for metric in result.metrics if metric.name == "pat")
+        self.assertEqual(result.status, "verified")
+        self.assertEqual(result.overall_confidence, "high")
+        self.assertEqual(pat.validation, "accounting_check_passed")
+        self.assertIn("previous-year quarter", pat.column_basis)
+
+    def test_pdf_accounting_mismatch_is_not_verified(self):
+        result = parse_pdf_text("""Consolidated Financial Results (INR crore)
+Quarter ended | Preceding 3 months ended | Corresponding 3 months ended in previous year
+Revenue from operations 200 180 160
+Profit before tax 30 25 20
+Tax expense 8 6 5
+Profit after tax 2 19 15
+""")
+        pat = next(metric for metric in result.metrics if metric.name == "pat")
+        self.assertEqual(result.overall_confidence, "low")
+        self.assertEqual(pat.validation, "accounting_check_failed")
 
 
 if __name__ == "__main__":

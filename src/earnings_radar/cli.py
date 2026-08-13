@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from datetime import date, timedelta
 from pathlib import Path
@@ -88,7 +89,16 @@ def main(argv: list[str] | None = None) -> int:
     backfill.add_argument("--source", choices=("nse", "bse", "both"), default="nse")
 
     reprocess = commands.add_parser("reprocess", help="Retry stored filings with the current extractor")
-    reprocess.add_argument("--symbol", required=True)
+    target = reprocess.add_mutually_exclusive_group(required=True)
+    target.add_argument("--symbol", help="Reprocess every stored filing for one symbol")
+    target.add_argument("--all", action="store_true", help="Reprocess matching filings across all symbols")
+    reprocess.add_argument("--status", choices=("detected", "result_confirmed", "manual_verification_required", "not_financial_results", "retry_scheduled"))
+    reprocess.add_argument("--days", type=int, help="Only filings from the last N calendar days (1-30)")
+    reprocess.add_argument("--from-date")
+    reprocess.add_argument("--to-date")
+    reprocess.add_argument("--limit", type=int, help="Maximum number of filings to process")
+    reprocess.add_argument("--workers", type=int, default=2, choices=range(1, 5))
+    reprocess.add_argument("--dry-run", action="store_true", help="Show the selected batch without processing it")
 
     args = parser.parse_args(argv)
     if args.command == "doctor":
@@ -97,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
             "Python environment": True,
             "pdftotext": bool(shutil.which("pdftotext")),
             "ocrmypdf": bool(shutil.which("ocrmypdf")),
+            "Telegram enabled": settings.telegram_enabled,
             "Telegram credentials": bool(settings.telegram_token and settings.telegram_chat_id),
             "NSE feed URL": bool(settings.nse_url),
             "Writable data directory": os.access(settings.home, os.W_OK),
@@ -104,7 +115,9 @@ def main(argv: list[str] | None = None) -> int:
         for name, passed in checks.items():
             print(f"{'OK' if passed else 'MISSING'}  {name}")
         required = all(checks[name] for name in ("Python environment", "pdftotext", "ocrmypdf", "NSE feed URL", "Writable data directory"))
-        if not checks["Telegram credentials"]:
+        if not settings.telegram_enabled:
+            print("INFO Telegram updates are explicitly disabled")
+        elif not checks["Telegram credentials"]:
             print("WARNING Telegram alerts are disabled until TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set")
         return 0 if required else 1
     if args.command == "backfill":
@@ -125,14 +138,48 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"from_date": start.isoformat(), "to_date": end.isoformat(), **result.__dict__}, indent=2))
         return 0 if result.poll_failures == 0 else 1
     if args.command == "reprocess":
+        if args.days is not None and (args.from_date or args.to_date):
+            parser.error("Use either --days or --from-date/--to-date")
+        if bool(args.from_date) != bool(args.to_date):
+            parser.error("Set both --from-date and --to-date")
+        if args.days is not None and not 1 <= args.days <= 30:
+            parser.error("--days must be between 1 and 30")
+        if args.limit is not None and args.limit < 1:
+            parser.error("--limit must be at least 1")
         settings = Settings.from_environment()
         configure_logging(settings)
         agent = EarningsAgent(settings)
-        matches = [item for item in agent.store.list_filings() if item["symbol"].upper() == args.symbol.upper()]
+        matches = agent.store.list_filings()
+        if args.symbol:
+            matches = [item for item in matches if item["symbol"].upper() == args.symbol.upper()]
+        if args.status:
+            matches = [item for item in matches if item["status"] == args.status]
+        if args.days is not None:
+            end = date.today()
+            start = end - timedelta(days=args.days - 1)
+            matches = [item for item in matches if start <= date.fromisoformat(item["exchange_timestamp"][:10]) <= end]
+        elif args.from_date and args.to_date:
+            start, end = date.fromisoformat(args.from_date), date.fromisoformat(args.to_date)
+            if start > end:
+                parser.error("--from-date must not be after --to-date")
+            matches = [item for item in matches if start <= date.fromisoformat(item["exchange_timestamp"][:10]) <= end]
+        if args.limit is not None:
+            matches = matches[:args.limit]
         if not matches:
-            parser.error(f"No stored filings found for {args.symbol.upper()}")
-        succeeded = sum(agent.process_filing(item["id"], notify_result=False) for item in matches)
-        print(json.dumps({"symbol": args.symbol.upper(), "matched": len(matches), "reprocessed": succeeded}, indent=2))
+            parser.error("No stored filings matched the requested filters")
+        selection = {"matched": len(matches), "symbols": len({item["symbol"] for item in matches}), "notifications": "disabled"}
+        if args.dry_run:
+            print(json.dumps({**selection, "dry_run": True, "filings": [{"id": item["id"], "symbol": item["symbol"], "status": item["status"], "exchange_timestamp": item["exchange_timestamp"]} for item in matches]}, indent=2))
+            return 0
+        with ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="reprocess") as executor:
+            outcomes = list(executor.map(lambda item: agent.process_filing(item["id"], notify_result=False), matches))
+        succeeded = sum(outcomes)
+        final_statuses: dict[str, int] = {}
+        for item in matches:
+            refreshed = agent.store.get_filing(item["id"])
+            status = refreshed["status"] if refreshed else "missing"
+            final_statuses[status] = final_statuses.get(status, 0) + 1
+        print(json.dumps({**selection, "reprocessed": succeeded, "failed": len(matches) - succeeded, "final_statuses": final_statuses}, indent=2))
         return 0 if succeeded == len(matches) else 1
     if args.command == "run":
         settings = Settings.from_environment()
@@ -184,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         serve(store, args.host, args.port)
         return 0
     if args.command == "telegram":
+        if not Settings.from_environment().telegram_enabled:
+            parser.error("Telegram is disabled; set TELEGRAM_ENABLED=true to send messages")
         send_telegram(os.getenv("TELEGRAM_BOT_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""), args.message)
         print("Telegram alert sent")
         return 0
